@@ -716,11 +716,12 @@ function ui.selection.delete()
 end
 
 
--- Copy the selection content into the kill ring
+-- Copy the selection content into the kill ring and return the number of 'killed' lines
 function ui.selection.kill()
   local text = ui.selection.content()
   local pos = math.min(#kill_ring + 1, KILL_RING_MAX_LENGTH)
   kill_ring[pos] = text
+  return #text
 end
 
 -- Make an input dialogue
@@ -880,8 +881,7 @@ function ui.default_input_handler.onKey(key)
     elseif key == keys.o then
       ui.default_input_handler.saveDialog(buf)
     elseif key == keys.k then
-      local num_lines = math.abs(ui.selection.y2 - ui.selection.y1) + 1
-      ui.selection.kill()
+      local num_lines = ui.selection.kill()
       ui.selection.delete()
       ui.input = "Cut " .. num_lines .. " lines"
     elseif key == keys.u then
@@ -908,6 +908,10 @@ function ui.default_input_handler.onKey(key)
         ui.selection.state = 'unset'
         ui.input = "Mark unset"
       end
+    elseif key == keys.six then
+      local num_lines = ui.selection.kill()
+      ui.selection.state = 'unset'
+      ui.input = "Copied " .. num_lines .. " lines"
     end
   end
 end
