@@ -417,8 +417,8 @@ function ui.draw()
 end
 
 -- Enter a character into the input line or the current buffer
-function ui.enterChar(ch, pos)
-  local target = ui.cursorTarget()
+function ui.enterChar(ch, pos, target)
+  target = target or ui.cursorTarget()
   if target == 'input' then
     if pos == nil then
       pos = {x = ui.input_cursor, y = 1}
@@ -463,8 +463,8 @@ end
 
 -- Remove N characters in the input line or the current buffer
 -- If N < 0 then removal goes backwards
-function ui.deleteChar(n, pos)
-  local target = ui.cursorTarget()
+function ui.deleteChar(n, pos, target)
+  target = target or ui.cursorTarget()
   if target == 'input' then
     if pos == nil then
       pos = {x = ui.input_cursor, y = 1}
@@ -482,7 +482,9 @@ function ui.deleteChar(n, pos)
   elseif target == 'buffer' then
     local buf = file_buffers[file_buffers.current]
     if pos == nil then
-      pos = buf.cursor
+      pos = {x = buf.cursor.x, y = buf.cursor.y}
+    else
+      pos = {x = pos.x, y = pos.y}
     end
     local s = split(buf[pos.y], pos.x - 1)
     if n < 0 then
@@ -504,12 +506,18 @@ function ui.deleteChar(n, pos)
       return (s[1] ~= new_s1), target
     else
       local new_s2 = s[2]:sub(n + 1)
+      local old_len = #buf[pos.y]
       buf[pos.y] = s[1] .. new_s2
-      if pos.x + n > #buf[pos.y] and pos.y < #buf then
+      if pos.x + n > old_len and pos.y < #buf then
         -- Line removal
+        local new_n = n - (old_len - #buf[pos.y] + 1)
+        pos.x = #buf[pos.y] + 1
         buf[pos.y] = buf[pos.y] .. buf[pos.y + 1]
         table.remove(buf, pos.y + 1)
         buf.modified = true
+        if new_n > 0 then
+          ui.deleteChar(new_n, pos, target)
+        end
         return true, 'buffer'
       end
       buf.modified = buf.modified or (s[2] ~= new_s2)
@@ -530,6 +538,41 @@ function ui.insertLine(buf, y, content)
   end
   buf.modified = true
 end
+
+-- Insert a text snippet into the current cursor position
+function ui.enterLines(content, new_line)
+  local target = ui.cursorTarget()
+  local buf = file_buffers[file_buffers.current]
+  local old_cursor_x = buf.cursor.x
+  local new_lines = 0
+  for i, line in ipairs(content) do
+    if target == 'buffer' then
+      if i > 1 or new_line then
+          ui.enterChar('\n')
+          buf.cursor.y = buf.cursor.y + 1
+          buf.cursor.x = 1
+          new_lines = new_lines + 1
+      end
+      ui.enterChar(line)
+      buf.cursor.x = buf.cursor.x + #line
+    else
+      if i > 1 then
+        ui.enterChar(' ')
+        ui.input_cursor = ui.input_cursor + 1
+      end
+      ui.enterChar(line)
+      ui.input_cursor = ui.input_cursor + #line
+    end
+  end
+  -- Move the cursor
+  local x_pos = string.len(content[#content])
+  if new_lines == 0 then
+    ui.moveCursorX(buf, old_cursor_x + x_pos)
+  else
+    ui.moveCursorX(buf, 'end')
+  end
+end
+
 
 -- Atuomatic indention
 function ui.autoIndent(buf, y, indent)
@@ -620,6 +663,66 @@ function ui.moveCursorX(buf, pos)
   end
 end
 
+-- Copy the selected characters into another table and return it
+function ui.selection.content()
+  if ui.selection.state == 'unset' then
+    return {}
+  end  
+  local sel_start, sel_end = ui.selection.points()
+  local buf = file_buffers[file_buffers.current]
+  local text = {}
+  for y = sel_start.y, sel_end.y do
+    if y == sel_start.y then
+      local s = split(buf[y], sel_start.x - 1)
+      if sel_start.y == sel_end.y then
+        s = split(s[2], sel_end.x - sel_start.x + 1)
+        text = {s[1]}
+        return text
+      else
+        text[#text + 1] = s[2]
+      end
+    elseif y == sel_end.y then
+      local s = split(buf[y], sel_end.x)
+      text[#text + 1] = s[1]
+    else
+      text[#text + 1] = buf[y]
+    end
+  end
+  return text
+end
+
+-- Count the number of selected characters
+function ui.selection.len()
+  local text = ui.selection.content()
+  local len = math.max(#text - 1, 0)  -- Set number of line breaks as the initial length value
+  for i, line in ipairs(text) do
+    len = len + string.len(line)
+  end
+  return len
+end
+
+-- Remove the selected characters from the buffer
+function ui.selection.delete()
+  local len = ui.selection.len()
+  local sel_start, sel_end = ui.selection.points()
+  local buf = file_buffers[file_buffers.current]
+  ui.deleteChar(len, sel_start, "buffer")
+  ui.selection.state = 'unset'
+  -- Move the cursor
+  if ui.cursorTarget() == 'buffer' then
+    buf.cursor.y = sel_start.y
+  end  
+  ui.moveCursorX(buf, sel_start.x)
+end
+
+
+-- Copy the selection content into the kill ring
+function ui.selection.kill()
+  local text = ui.selection.content()
+  local pos = math.min(#kill_ring + 1, KILL_RING_MAX_LENGTH)
+  kill_ring[pos] = text
+end
+
 -- Make an input dialogue
 -- mode - input mode;
 -- invition - input invition;
@@ -647,8 +750,8 @@ end
 -- Set the default key hints
 function ui.resetKeyHints()
   ui.key_hints = {
-    {{'^G', 'Help'}, {'^O', 'Save'}, {'mA', 'Mark'}},
-    {{'^X', 'Exit'}, {'^L', 'Load'}}
+    {{'^G', 'Help'}, {'^O', 'Save'}, {'mA', 'Mark'}, {'^K', 'Kill'}},
+    {{'^X', 'Exit'}, {'^L', 'Load'}, {'', ''}, {'^U', 'Yank'}}
   }
 end
 
@@ -776,6 +879,21 @@ function ui.default_input_handler.onKey(key)
       {{{'^C', 'Abort'}}, {}})
     elseif key == keys.o then
       ui.default_input_handler.saveDialog(buf)
+    elseif key == keys.k then
+      local num_lines = math.abs(ui.selection.y2 - ui.selection.y1) + 1
+      ui.selection.kill()
+      ui.selection.delete()
+      ui.input = "Cut " .. num_lines .. " lines"
+    elseif key == keys.u then
+      if #kill_ring > 0 then
+        if ui.selection.len() > 0 then
+          ui.selection.delete()
+        end
+        local text = kill_ring[#kill_ring]
+        local num_lines = #text
+        ui.enterLines(text)
+        ui.input = "Inserted " .. num_lines .. " lines"
+      end
     end
   elseif mod_pressed.alt then
     if key == keys.a then
